@@ -52,8 +52,19 @@ def decode(raw):
     return data
 
 
-def valid_reading(point, value):
-    if not isinstance(point, str) or point not in KNOWN_POINTS or type(value) not in (int, float):
+def valid_reading(point, value, *, devices=()):
+    if not isinstance(point, str) or type(value) not in (int, float):
+        return False
+    if devices:
+        from gateway.catalog import template_id
+        device, _, measure = point.partition(".")
+        if device not in devices:
+            return False
+        try:
+            point = f"{template_id(device)}.{measure}"
+        except ValueError:
+            return False
+    if point not in KNOWN_POINTS:
         return False
     measure = point.split(".")[1]
     if measure == "s":

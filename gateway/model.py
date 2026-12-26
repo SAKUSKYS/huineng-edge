@@ -248,6 +248,44 @@ def _converter(values, device, power, dc_power, dc_voltage, temperature):
     values[f"{device}.temp"] = round(temperature, 1)
 
 
+def bound_values(tick, bindings):
+    """Simulate only the converters wired to this field gateway."""
+    irradiance, _, battery, soc = energy_measurements(tick)
+    seconds = tick // 1000
+    ambient = 21 + 0.008 * irradiance + .6 * _drift(seconds, 1663, 27)
+    # Common bus readings are internal inputs, not points owned by this gateway.
+    values = {"in1.u": round(397.4 + 1.35 * _drift(seconds, 661, 20), 1),
+              "in1.f": round(50 + .026 * _drift(seconds, 127, 23), 3)}
+    for binding in bindings:
+        device, rated = binding["deviceId"], binding["ratedKw"]
+        if binding["model"] == "solar-inverter":
+            dc = binding.get("dcKwp", rated * 410 / 350)
+            power = round(min(rated, irradiance / 1000 * dc * 0.86), 3)
+            panel = round(ambient + 0.031 * irradiance, 1)
+            voltage = round(750 - 2.1 * (panel - 25), 1) if power else 0
+            efficiency = 0.95 + 0.03 * min(1, power / (rated * 0.35)) if power else 0
+            _converter(values, device, power, power / efficiency if power else 0, voltage,
+                       ambient + 28 * power / rated)
+            values[f"{device}.irr"] = irradiance
+            values[f"{device}.panel"] = panel
+            values[f"{device}.eff"] = round(efficiency * 100, 2)
+        elif binding["model"] == "battery-storage":
+            power = round(battery * rated / 80, 3)
+            dc_power = power * EFFICIENCY if power < 0 else power / EFFICIENCY
+            per_unit = dc_power * 80 / rated
+            cell = 3.16 + 0.0024 * soc - 0.0003 * per_unit
+            temperature = ambient + 0.05 * abs(per_unit)
+            _converter(values, device, power, dc_power, round(240 * cell, 2), temperature + 3)
+            values.update({f"{device}.soc": soc, f"{device}.soh": 98.6,
+                           f"{device}.vmin": round(cell - 0.009, 3), f"{device}.vmax": round(cell + 0.009, 3),
+                           f"{device}.tmin": round(temperature - 0.8, 1), f"{device}.tmax": round(temperature + 1.2, 1),
+                           f"{device}.insulation": round(2200 - 7 * (temperature - 20))})
+        else:
+            raise ValueError("不支持的仿真设备型号")
+    del values["in1.u"], values["in1.f"]
+    return values
+
+
 def sampled_values(tick, scenario):
     """Complete gateway simulation at one acquisition time, never used for ingest."""
     if scenario == "offline":

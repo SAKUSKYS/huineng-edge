@@ -13,7 +13,7 @@ import service_health as health
 from gateway.client import GatewayUnavailable
 from gateway.local_controls import CONTROL_PATH, LocalControls, disconnect_loads
 from gateway.point_table import TABLE_PATH, PointTable
-from gateway.model import sampled_values
+from gateway.model import bound_values, sampled_values
 from gateway.protocol import (DEMO_HISTORY_COUNT, DEMO_HISTORY_PATH, DEMO_HISTORY_WINDOW, DEMO_POINTS,
                               FRESH_MS, MAX_BATCH_BYTES, SCENARIOS, SIGNATURE, decode, encode,
                               key_bytes, now_ms, signature, valid_reading)
@@ -30,9 +30,17 @@ def _demo_readings(at):
 class GatewayServer(health.LocalServer):
     def __init__(self, port, *, instance_id, customer_id, secret, mode="simulation",
                  customer_port=None, interval_ms=2000, outbox_path=None, receiver=None, ingest_token=None,
-                 point_table_path=None):
+                 point_table_path=None, bindings=None):
         self.instance_id = health.validate_instance_id(instance_id)
         self.customer_id = health.validate_instance_id(customer_id)
+        self.bindings = tuple(bindings or ())
+        if self.bindings:
+            from gateway.catalog import validate_inventory
+            validate_inventory(dict(siteId=customer_id, name=customer_id, devices=[b["deviceId"] for b in bindings],
+                                    bindings=list(bindings), excludePoints=[]))
+            if (mode != "simulation" or customer_port is None or point_table_path is not None
+                    or any(b["gatewayId"] != self.instance_id for b in bindings)):
+                raise ValueError("仿真采集绑定与网关服务不匹配。")
         if mode not in ("simulation", "ingest"):
             raise ValueError("采集模式需要 simulation 或 ingest。")
         if customer_port is not None and (type(customer_port) is not int
@@ -104,7 +112,7 @@ class GatewayServer(health.LocalServer):
             self.local_controls.remember(sent_at, scenario)
         if scenario == "offline":
             return {}
-        values = sampled_values(sent_at, scenario)
+        values = bound_values(sent_at, self.bindings) if self.bindings else sampled_values(sent_at, scenario)
         if self.local_controls:
             disconnect_loads(values, self.local_controls.opened)
             self.point_table.apply(values)
@@ -199,7 +207,7 @@ class GatewayServer(health.LocalServer):
         self.validate_request(data, history=True)
         first, start, step, count = (data[k] for k in ("first", "start", "step", "count"))
         points = data["points"]
-        if (self.mode != "simulation" or not isinstance(points, list) or not 1 <= len(points) <= 2
+        if (self.bindings or self.mode != "simulation" or not isinstance(points, list) or not 1 <= len(points) <= 2
                 or any(not isinstance(p, str) or p not in DEMO_POINTS for p in points)
                 or len(points) == 2 and set(points) != {"ess1.p", "ess1.soc"}
                 or any(type(n) is not int for n in (first, start, step, count))
@@ -303,6 +311,8 @@ class Handler(health.LocalHandler):
             return self.reply(200, self.server.service_health())
         if self.path == "/api/delivery" and self.server.publisher:
             status = self.server.publisher.status()
+            if self.server.bindings:
+                status["devices"] = [b["deviceId"] for b in self.server.bindings]
             if self.server.local_controls:
                 status["simulatorTools"] = True
             return self.reply(200, status)
@@ -333,7 +343,8 @@ class Handler(health.LocalHandler):
         if not probe and ("Origin" in self.headers or "Sec-Fetch-Site" in self.headers):
             return self.reply(403, {"error": "仅限本机采集程序访问。"})
         ingest = self.path == "/api/ingest" and self.server.mode == "ingest"
-        control = self.path == "/api/scenario" and self.server.publisher and self.server.mode == "simulation"
+        control = (self.path == "/api/scenario" and self.server.publisher and self.server.mode == "simulation"
+                   and not self.server.bindings)
         edge = (self.path == "/internal/edge-link" and self.server.mode == "simulation"
                 and self.server.publisher and self.server.publisher.outbox)
         management = self.path in (CONTROL_PATH, TABLE_PATH) and self.server.local_controls is not None

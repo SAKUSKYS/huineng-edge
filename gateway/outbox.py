@@ -61,7 +61,13 @@ class Outbox:
                     db.execute("INSERT INTO edge_route (id, mode, destination) VALUES (1, ?, ?)",
                                (mode, destination))
                 elif route[:2] != (mode, destination):
-                    raise ValueError
+                    # Reassignment is local simulation only. Never carry pending data
+                    # to a different point scope, customer or remote receiver.
+                    if (mode != "simulation" or route[0] != mode
+                            or any(d is not None and not d.startswith("bound:") for d in (route[1], destination))
+                            or route[2] is not None or db.execute("SELECT 1 FROM edge_frames LIMIT 1").fetchone()):
+                        raise ValueError
+                    db.execute("UPDATE edge_route SET destination=? WHERE id=1", (destination,))
                 elif route[2] is not None:
                     self.restored = decode(route[2])
                     for point, pair in self.restored.items():

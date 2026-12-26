@@ -5,6 +5,7 @@ from threading import Event, Lock, Thread
 import time
 
 from gateway.client import GatewayUnavailable, signed_post
+from gateway.catalog import queue_route
 from gateway.energy import power_balance
 from gateway.outbox import Outbox
 from gateway.protocol import FRESH_MS, SCENARIOS, decode, now_ms
@@ -66,7 +67,7 @@ class Publisher:
         self.receiver = gateway.receiver
         self.probe = self.receiver or (Receiver(f"http://127.0.0.1:{port}") if outbox_path is not None else None)
         self.outbox = (Outbox(outbox_path, gateway.instance_id, gateway.customer_id, mode=gateway.mode,
-                              destination=self.receiver.url if self.receiver else None)
+                              destination=self.receiver.url if self.receiver else queue_route(getattr(gateway, "bindings", None)))
                        if outbox_path is not None else None)
         if self.outbox:
             gateway.latest.update(self.outbox.restored)
@@ -331,7 +332,7 @@ class Publisher:
                      scenario=scenario, sentAt=sent_at, samples=samples)
         if gateway.mode == "simulation" and getattr(gateway, "point_table", None) and gateway.point_table.version:
             frame["pointTableVersion"] = gateway.point_table.version
-        if gateway.mode == "simulation" and scenario != "offline":
+        if gateway.mode == "simulation" and scenario != "offline" and not getattr(gateway, "bindings", ()):
             frame["energy"] = power_balance(samples["in1.p"][1], samples["pv1.p"][1],
                                             samples["ess1.p"][1], samples["ess1.soc"][1])
         if self.outbox:
