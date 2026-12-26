@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>现场采集 · 汇能智能</title>
+<style>
+*{box-sizing:border-box}
+:root{background:#10151c;color:#e7edf5;--line:#2d3845;--panel:#19212b;--muted:#a0afc0;--ok:#6ed5ae;--warn:#ffc466;--bad:#ff8484;--accent:#79baff}
+body{margin:0;font:14px/1.5 "Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.heading,.chart-caption,dl div{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:60px;background:#1d2632;padding:0 24px;border-bottom:1px solid var(--line)}
+header strong{font-size:20px;letter-spacing:1px}
+header small{font-size:14px;font-weight:500;letter-spacing:0;margin-left:18px;border-left:1px solid #455060;padding-left:18px;color:#cfdaea}
+main{padding:16px 24px 32px}
+nav{flex-wrap:wrap;margin:0 0 16px}
+nav h1{font-size:20px;margin:0}
+nav h1 span{color:var(--muted);font-size:14px;font-weight:400;margin-left:16px}
+.updated{color:var(--muted);font-size:13px}
+button{background:#202d3b;border:1px solid #3b4c5e;padding:6px 16px;color:inherit;margin-left:12px;font:inherit;cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--accent);color:var(--accent)}
+button:disabled{opacity:.6;cursor:wait}
+#state::before{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%;margin-right:8px;vertical-align:2px}
+[data-state=ok]{color:var(--ok)}
+[data-state=warn]{color:var(--warn)}
+[data-state=bad]{color:var(--bad)}
+[role=alert]:not(:empty){margin-bottom:12px;padding:10px 14px;background:#362726;border-left:3px solid var(--bad);color:#ffc6b4}
+section,article{background:var(--panel)}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr)}
+.metric{padding:16px 20px;border-right:1px solid var(--line)}
+.metric:last-child{border:none}
+.metric strong{display:block;font-size:clamp(24px,2.5vw,36px);line-height:1.22;margin:6px 0;color:inherit;overflow-wrap:anywhere}
+.metric span,.metric small,dt,.heading span,.chart-caption{color:var(--muted);font-size:13px}
+.metric:first-child strong{color:var(--accent)}
+.review{border-top:1px solid var(--line);padding:10px 20px;display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px}
+.review span:not([data-state=warn]){color:var(--muted)}
+.layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(330px,1fr);gap:12px;margin-top:12px}
+.heading{height:48px;padding:0 18px;border-bottom:1px solid var(--line)}
+h2{font-size:16px;margin:0}
+canvas{width:100%;height:224px;display:block}
+.chart-caption{margin:0 20px;padding:10px 0 14px}
+.legend:before{display:inline-block;content:"";width:18px;height:2px;background:var(--accent);vertical-align:4px;margin-right:8px}
+dl{margin:0 18px 12px}
+dl div{min-height:45px;border-bottom:1px solid var(--line)}
+dl div:last-child{border:none}
+dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.events{margin-top:12px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+td,th{padding:10px 18px;text-align:left;border-bottom:1px solid var(--line)}
+th{background:#202b38;color:#b8c5d5;font-weight:500}
+td:nth-last-child(-n+2),th:nth-last-child(-n+2){text-align:right}
+tr:last-child td{border:none}
+#events time{color:#b5c3d4}
+@media(max-width:875px){.layout{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr}.metric:nth-child(2n){border-right:none}.metric:nth-child(-n+2){border-bottom:1px solid var(--line)}}
+@media(max-width:540px){header{padding:0 12px;height:52px}header strong{font-size:16px}header small{margin-left:10px;padding-left:10px;font-size:12px}main{padding:12px 8px}nav{padding:0 4px;gap:8px}nav h1{font-size:17px}nav h1 span{font-size:12px;margin-left:8px}.metric,.heading{padding:12px}.metric small,th,td,.heading span{font-size:12px}th,td{padding:8px}canvas{height:168px}.updated{margin-left:auto}.chart-caption{margin:0 12px}#state{font-size:13px}}
+[hidden]{display:none!important}
+nav h1,.heading,.metric,.hop,article,dl div,dd{min-width:0}
+nav h1{overflow-wrap:anywhere}
+.handover{margin-bottom:12px}
+.handover .heading{min-height:54px;height:auto;padding-block:8px;flex-wrap:wrap}
+.hops{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:1px;background:var(--line)}
+.hop{position:relative;background:var(--panel);padding:14px 20px 16px}
+.hop+ .hop:before{content:"";position:absolute;left:-5px;top:40%;width:8px;height:8px;border:solid #7e98ae;border-width:1px 1px 0 0;transform:rotate(45deg);background:var(--panel)}
+.hop b{display:block;font-weight:600;font-size:15px;margin:6px 0;overflow-wrap:anywhere}
+.hop span,.hop small{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#probe{background:#204368;border-color:#43668b;margin-left:8px}
+#result{font-size:13px;color:var(--muted)}
+#probe-info{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#probe-info [data-state=ok]{color:var(--ok)}
+#probe-info [data-state=bad]{color:var(--bad)}
+.hop b[data-state=ok]{color:var(--ok)}
+#message{overflow-wrap:anywhere}
+.metric,.layout,.metrics,canvas{min-width:0;max-width:100%}
+@media(max-width:720px){
+  .hops{grid-template-columns:minmax(0,1fr)}
+  .hop{padding:10px 12px;display:grid;grid-template-columns:76px minmax(0,1fr);align-items:center}
+  .hop b,.hop small{grid-column:2;margin:0}
+  .hop+ .hop:before{left:25px;top:-5px;transform:rotate(135deg)}
+  #probe-info{width:100%;justify-content:space-between}
+  #probe{margin-left:0;min-height:38px}
+  .handover .heading{gap:4px}
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .layout{grid-template-columns:minmax(0,1fr)}
+  .updated button{min-height:38px}
+  #identity{display:block;margin:2px 0 0}
+  header strong{flex-shrink:0}
+}
+</style>
+</head>
+<body>
+<header><strong>汇能智能<small>现场采集</small></strong><span id="state" role="status">连接中</span></header>
+<main>
+  <nav><h1><b id="source">采集网关</b><span id="identity"></span></h1><div class="updated">检查于 <time id="checked">—</time><button type="button" id="refresh">刷新</button></div></nav>
+  <div role="alert" id="message"></div>
+  <section class="handover" id="handover" hidden>
+    <div class="heading"><h2>转发链路</h2><div id="probe-info"><span id="result" role="status">尚未测试</span><button type="button" id="probe">测试连接</button></div></div>
+    <div class="hops">
+      <div class="hop"><span>采集输入</span><b id="input">—</b><small id="inputNote"></small></div>
+      <div class="hop"><span>本地缓存</span><b id="disk">—</b><small id="diskNote"></small></div>
+      <div class="hop"><span>接收服务</span><b id="target">—</b><small id="protocol"></small></div>
+    </div>
+  </section>
+  <section class="metrics" aria-label="现场采集指标">
+    <div class="metric"><span>待确认帧数</span><strong id="pending">—</strong><small>待传数据 <span id="bytes">—</span></small></div>
+    <div class="metric"><span>累计补传确认帧数</span><strong id="replayed">—</strong><small>最近补传 <time id="replayTime">—</time></small></div>
+    <div class="metric"><span>本次运行实时确认</span><strong id="delivered">—</strong><small>最近采集 <time id="latestAt">—</time></small></div>
+    <div class="metric"><span>过期未传帧数</span><strong id="expired">—</strong><small>队列保留上限 7 天</small></div>
+  </section>
+  <section id="review" class="review" aria-label="补传读数核对" hidden>
+    <b>补传读数核对</b><span id="reviewTotals"></span><span id="reviewGap"></span><span id="reviewUnknown"></span>
+  </section>
+  <div class="layout">
+    <article>
+      <div class="heading"><h2>本地队列</h2><span>最近 5 分钟 · 本页观测</span></div>
+      <canvas id="plot" role="img" aria-label="待确认帧数随时间变化"></canvas>
+      <div class="chart-caption"><span class="legend">待确认帧数</span><span id="peak"></span></div>
+    </article>
+    <article>
+      <div class="heading"><h2>采集与上报</h2><span id="period">—</span></div>
+      <dl>
+        <div><dt>采集工况</dt><dd id="scenario">—</dd></div>
+        <div><dt>本地存储</dt><dd id="storage">—</dd></div>
+        <div><dt>上报链路</dt><dd id="link">—</dd></div>
+        <div><dt>最近实时确认帧</dt><dd id="ack">—</dd></div>
+        <div><dt>最早待传帧</dt><dd id="oldest">—</dd></div>
+        <div><dt>累计发送失败</dt><dd id="retries">—</dd></div>
+      </dl>
+    </article>
+  </div>
+  <section class="events">
+    <div class="heading"><h2>状态变化</h2><span>本页最近 20 条</span></div>
+    <table><thead><tr><th>观测时间</th><th>状态</th><th>待确认</th><th>累计补传</th></tr></thead><tbody id="events"></tbody></table>
+  </section>
+</main>
+<script>
+'use strict'
+const el=id=>document.getElementById(id)
+const show=(id,text,state='')=>{const n=el(id);n.textContent=text;n.dataset.state=state}
+const clock=t=>t?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):'—'
+const date=t=>t?new Date(t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'—'
+const num=n=>Number.isFinite(n)?n.toLocaleString('zh-CN'):'—'
+const volume=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KiB':(n/1048576).toFixed(1)+' MiB'
+const points=[],canvas=el('plot'),ctx=canvas.getContext('2d')
+let lastLabel='',timer,busy=false
+function record(label,tone,q){
+  if(label===lastLabel)return
+  lastLabel=label
+  const body=el('events'),row=body.insertRow(0)
+  row.insertCell().textContent=clock(Date.now())
+  const tag=row.insertCell();tag.textContent=label;tag.dataset.state=tone
+  row.insertCell().textContent=num(q?.pending);row.insertCell().textContent=num(q?.replayed)
+  if(body.rows.length>20)body.deleteRow(-1)
+}
+function draw(){
+  const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(2,devicePixelRatio),end=Date.now(),start=end-300000
+  canvas.width=w*dpr;canvas.height=h*dpr
+  ctx.scale(dpr,dpr)
+  while(points.length&&points[0].time<start)points.shift()
+  const peak=Math.max(0,...points.map(p=>p.value)),step=Math.max(1,Math.ceil(peak/4))
+  show('peak','峰值 '+num(peak)+' 帧')
+  const left=50+Math.max(0,String(step*4).length-4)*7,width=w-left-18,height=h-52
+  ctx.fillStyle='#a0afc0';ctx.font='12px "Segoe UI",sans-serif'
+  ctx.textAlign='right'
+  for(let i=0;i<=4;i++){
+    const y=20+height-i*height/4
+    ctx.fillText(num(i*step),left-10,y+4);ctx.fillStyle='#314050';ctx.fillRect(left,y,width,1);ctx.fillStyle='#a0afc0'
+  }
+  const intervals=w<460?2:5
+  for(let i=0;i<=intervals;i++){
+    ctx.textAlign=i===0?'left':i===intervals?'right':'center'
+    ctx.fillText(clock(start+300000*i/intervals),left+width*i/intervals,h-9)
+  }
+  ctx.beginPath();ctx.lineWidth=2;ctx.strokeStyle='#79baff'
+  let prev
+  for(const p of points){
+    const x=left+width*(p.time-start)/300000,y=20+height*(1-p.value/(step*4))
+    if(!prev||p.time-prev.time>5500)ctx.moveTo(x,y)
+    else {ctx.lineTo(x,prev.y);ctx.lineTo(x,y)}
+    prev={x,y,time:p.time}
+  }
+  ctx.stroke()
+  if(prev){ctx.fillStyle=ctx.strokeStyle;ctx.beginPath();ctx.arc(prev.x,prev.y,3,0,Math.PI*2);ctx.fill()}
+}
+function render(d){
+  const q=d.outbox
+  const link=q.paused?'上报已暂停':d.connected?'上报正常':'上报中断'
+  const field=d.field, ingest=d.mode==='ingest'
+  const review=q.pointReview
+  el('review').hidden=!ingest||!q.replayed
+  if(ingest&&q.replayed){
+    const unknown=review?.unreviewedFrames??q.replayed
+    show('reviewTotals',review?.reviewedFrames?
+      '累计 '+num(review.total)+' 次读数 · 新写入 '+num(review.written)+' · 重复 '+num(review.duplicate)+' · 范围外 '+num(review.skipped):'')
+    show('reviewGap',review?.expired?'过期未写入 '+num(review.expired)+' 次 · 最近回执 '+date(review.lastExpiredAt):'','warn')
+    show('reviewUnknown',unknown?num(unknown)+' 帧缺少逐点回执，写入情况未知':review?.duplicate?'重复读数请在项目端核对原记录':'',unknown?'warn':'')
+  }
+  const waiting=ingest&&field&&!field.freshPoints
+  const label=q.retrying?'补传待重试':!q.healthy?'队列异常':d.scenario==='offline'?'设备离线':waiting&&d.connected?'等待设备上报':link
+  show('source',ingest?'设备上报网关':'仿真网关')
+  el('handover').hidden=!field
+  if(field) {
+    show('input',ingest?(field.freshPoints?num(field.freshPoints)+' 个有效测点':'等待本机采集程序'):'网关仿真 · '+d.intervalMs/1000+' 秒',waiting?'warn':'')
+    show('inputNote',ingest?(field.lastReceivedAt?'最近上报 '+date(field.lastReceivedAt):'POST '+field.ingestPath):'最近采集 '+date(d.lastSampleAt))
+    show('disk',q.retrying?num(q.pending)+' 帧待确认':q.healthy?(q.pending?num(q.pending)+' 帧待确认':'队列已清空'):'存储异常',q.retrying?'warn':q.healthy?q.pending?'warn':'ok':'bad')
+    show('diskNote',q.oldestAt?'最早待传 '+date(q.oldestAt):'SQLite · 保留 7 天')
+    show('target',field.receiverUrl)
+    show('protocol',(field.secure?'HTTPS':'本机 HTTP')+' · 双向签名 · '+link)
+    if(!el('probe').disabled) {
+      const tested=field.lastCheckAt
+      show('result',tested?(field.lastCheckOk?'验证通过':'验证失败')+' · '+clock(tested)+' · '+field.roundTripMs+' ms':'尚未测试',tested?field.lastCheckOk?'ok':'bad':'')
+    }
+  }
+  const tone=!q.healthy?'bad':label==='上报正常'?'ok':'warn'
+  show('state',label,tone);record(label,tone,q)
+  show('identity',d.gatewayId+' / '+d.customerId)
+  show('checked',clock(Date.now()));show('message',q.error||field?.lastError||'')
+  show('pending',num(q.pending));show('bytes',volume(q.bytes));show('replayed',num(q.replayed))
+  show('replayTime',date(q.lastReplayAt));show('delivered',num(d.delivered));show('latestAt',clock(d.lastSampleAt))
+  show('expired',num(q.expired),q.expired?'warn':'')
+  show('period','采集周期 '+d.intervalMs/1000+' 秒')
+  show('scenario',({normal:'正常采集',offline:'设备离线',overload:'过载',lighting_overload:'照明过载',cooling_overload:'空调过载'})[d.scenario]||d.scenario,d.scenario==='normal'?'ok':'warn')
+  if(ingest)show('scenario',waiting?'无新鲜样本':'设备采样 '+date(field?.lastIngestAt),waiting?'warn':'ok')
+  show('storage',q.healthy||q.retrying?'SQLite · 正常':'队列异常',q.healthy||q.retrying?'ok':'bad')
+  show('link',link,q.paused||!d.connected?'warn':'ok')
+  show('ack',date(d.lastDeliveredAt));show('oldest',date(q.oldestAt));show('retries',num(q.retries))
+  points.push({time:Date.now(),value:q.pending});draw()
+}
+async function refresh(){
+  if(busy)return
+  clearTimeout(timer);busy=true;el('refresh').disabled=true
+  try{
+    const response=await fetch('/api/delivery',{cache:'no-store',signal:AbortSignal.timeout(3500)})
+    if(!response.ok)throw new Error()
+    render(await response.json())
+  }catch{
+    show('state','现场端未响应','bad');show('message','数据未更新，当前显示上次观测值。')
+    record('现场端未响应','bad');draw()
+  }finally{
+    el('refresh').disabled=false;busy=false
+    if(!document.hidden)timer=setTimeout(refresh,2000)
+  }
+}
+el('probe').onclick=async()=>{
+  const button=el('probe')
+  button.disabled=true
+  show('result','正在核对服务端签名…')
+  try{
+    const response=await fetch('/api/field-check',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(9000)})
+    const body=await response.json()
+    if(!response.ok||!body.ok)throw new Error()
+    show('result','验证通过','ok')
+  }catch{
+    show('result','验证失败','bad')
+  }finally{button.disabled=false;await refresh()}
+}
+el('refresh').onclick=refresh
+document.addEventListener('visibilitychange',()=>document.hidden?clearTimeout(timer):refresh())
+new ResizeObserver(draw).observe(canvas);refresh()
+</script>
+</body>
+</html>
