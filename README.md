@@ -1,5 +1,9 @@
 # 汇能智能采集网关
 
+**© 2026 SAKUSKY · 保留权利**　[许可范围](LICENSE) · [非商业条款](LICENSES/HSL-NC-1.0.md) · [商业条款](LICENSES/HSL-Commercial-1.0.md)
+
+协作限于已授权的项目任务。非商业使用须有明确的版本声明，商业使用须另行书面授权。
+
 `gateway/` 包含测点模型、仿真采样、本机数据接入、签名上报、断线队列与补传逻辑，以及现场状态页。项目端负责接收和入库，接收代码 `gateway_receiver.py` 及配对脚本由 `huineng-platform` 管理。
 
 ## 还原开发目录
@@ -21,4 +25,4 @@ python -B -X utf8 scripts/field_pair.py --local --simulate-meter
 正式现场配置和测试凭证均须留在仓库外。请勿提交 `field.local.json`、`receiver.local.json`、证书私钥、现场测点记录或队列文件。
 
 
-[六仓还原步骤与脚本](https://github.com/SAKUSKYS/huineng-platform/tree/dev-20261226.1/workspace) · 开发快照 `dev-20261226.1`
+[六仓还原步骤与脚本](https://github.com/SAKUSKYS/huineng-platform/tree/dev-20261226.2/workspace) · 许可快照 `dev-20261226.2`
