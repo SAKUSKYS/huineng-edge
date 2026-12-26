@@ -89,6 +89,14 @@ class Publisher:
         with self.send_lock:  # Drain any scenario command already in flight.
             pass
 
+    def _queue_status(self):
+        # Ingest may already hold gateway.lock. Read only queue state here.
+        queue = self.outbox.status()
+        error = self.replay_error
+        if error and queue["healthy"]:
+            queue.update(healthy=False, error=error, retrying=True)
+        return queue
+
     def status(self):
         with self.stats_lock:
             connected = self.last_delivered is not None and 0 <= now_ms() - self.last_delivered < 8000
@@ -98,11 +106,8 @@ class Publisher:
                           lastAttemptAt=self.last_attempt, lastDeliveredAt=self.last_delivered,
                           connected=connected and not self.stopping and not self.awaiting_live)
             if self.outbox:
-                queue = self.outbox.status()
-                if self.replay_error and queue["healthy"]:
-                    queue.update(healthy=False, error=self.replay_error, retrying=True)
                 result["lastSampleAt"] = self.outbox.last_sample
-                result["outbox"] = dict(queue, paused=self.paused)
+                result["outbox"] = dict(self._queue_status(), paused=self.paused)
         if self.probe:
             field = self.probe.status()
             with self.gateway.lock:
@@ -248,8 +253,15 @@ class Publisher:
                     self.replay_error = None
 
     def _replay(self):
-        batch = self.outbox.batch(self.last_delivered, now_ms())
+        # A successful sample clears the outbox's transient I/O flag, but does
+        # not prove that the previous batch can be read or its ACK committed.
+        try:
+            batch = self.outbox.batch(self.last_delivered, now_ms())
+        except GatewayUnavailable:
+            self.replay_error = "未能读取历史补传批次"
+            raise
         if not batch["frames"]:
+            self.replay_error = None
             return
         sent = {frame["sentAt"] for frame in batch["frames"]}
         try:
@@ -265,7 +277,11 @@ class Publisher:
             self.replay_error = str(exc) or "客户平台未确认历史补传"
             self.outbox.failed()
             raise
-        self.outbox.confirm(accepted, replay_at=now_ms(), review=review)
+        try:
+            self.outbox.confirm(accepted, replay_at=now_ms(), review=review)
+        except GatewayUnavailable:
+            self.replay_error = "未能保存历史补传回执"
+            raise
         self.replay_error = None
 
     def set_scenario(self, data):
@@ -323,7 +339,7 @@ class Publisher:
             # immediately before this reading, without replaying stale diagnostics.
             report = self.receiver and gateway.mode == "ingest"
             if report:
-                status = self.outbox.status()
+                status = self._queue_status()
             self.outbox.append(frame, readings)
             if report:
                 frame["fieldStatus"] = {k: status[k] for k in ("pending", "oldestAt", "latestAt", "bytes",
