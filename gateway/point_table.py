@@ -184,6 +184,9 @@ class PointTable:
             self._install(_read(db))
 
     def _install(self, state):
+        # A model conflict suspends the transforms, but does not erase the
+        # configured version. Export the pair atomically to the status reader.
+        self.configured = (state["version"], bool(state.get("conflict")))
         if state.get("conflict"):
             self.version = 0
             self.transforms = ()

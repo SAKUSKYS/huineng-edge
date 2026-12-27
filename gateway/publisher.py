@@ -62,6 +62,7 @@ class Publisher:
         self.stats_lock = Lock()
         self.attempts = self.delivered = self.failures = 0
         self.last_attempt = self.last_delivered = None
+        self.acknowledged_table = None
         self.command_time = 0
         self.nonces = set()
         self.receiver = gateway.receiver
@@ -111,6 +112,11 @@ class Publisher:
                           attempts=self.attempts, delivered=self.delivered, failures=self.failures,
                           lastAttemptAt=self.last_attempt, lastDeliveredAt=self.last_delivered,
                           connected=connected and not self.stopping and not self.awaiting_live)
+            table = getattr(self.gateway, "point_table", None)
+            if table is not None:
+                version, conflict = table.configured
+                result["pointTable"] = dict(version=version, conflict=conflict,
+                                            acknowledgedVersion=self.acknowledged_table)
             if self.outbox:
                 result["lastSampleAt"] = self.outbox.last_sample
                 result["outbox"] = dict(self._queue_status(), paused=self.paused)
@@ -399,6 +405,9 @@ class Publisher:
                 self.live = None
                 self.wake.set()
             self.last_delivered = sent_at
+            # Use the live frame the customer actually acknowledged. A table
+            # edit during transmission or a backlog receipt cannot advance it.
+            self.acknowledged_table = frame.get("pointTableVersion", 0)
             self.live_error = None
             self.check_receiver = False
             self.awaiting_live = False
