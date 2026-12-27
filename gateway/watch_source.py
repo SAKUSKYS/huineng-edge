@@ -150,6 +150,10 @@ def _video(zones, at, target, *, vision, bindings):
         cameras.append(dict(id=zone, name=name, zone=place, devices=devices, source="model",
                             state="normal", time=at, offset=offset, width=data["width"], height=data["height"],
                             fps=data["fps"], frames=data["frames"], classes=list(data["tracks"]) if vision else []))
+        layer = data.get("recognition") if vision else None
+        if layer:
+            cameras[-1]["detector"] = dict(name=layer["name"], kind=layer["kind"], minScore=layer["minScore"],
+                                            hitFrames=sum(map(bool, layer["frames"])))
         if target == zone and vision:
             track = dict(camera=zone, **data)
         category = "person" if "person" in data["tracks"] else "rover"
@@ -157,9 +161,15 @@ def _video(zones, at, target, *, vision, bindings):
         # beginning of an arbitrary clip. Stagger routine inspection records.
         period = (index + 5) * 12000
         when = at - (at + offset - 6000) % period
+        # Only a real detector output on the exact event frame has a score.
+        # Geometry tracks, e.g. an inspection cart, never inherit a score.
+        frame = data["fps"] * 6
+        score = (max((row[4] for row in layer["frames"][frame]), default=None)
+                 if layer and layer["kind"] == category else None)
         for t in range(when, when - 3 * period, -period):
             events.append(dict(id=f"{zone}-{t}", time=t, camera=zone, zone=place,
-                               kind=category, title="人员巡检" if category == "person" else "巡检车通过"))
+                               kind=category, title="人员巡检" if category == "person" else "巡检车通过",
+                               **({"score": score / 10000} if score is not None else {})))
     events.sort(key=lambda item: item["time"], reverse=True)
     return dict(cameras=cameras, events=events, track=track)
 
