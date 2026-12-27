@@ -22,9 +22,9 @@ def number(value):
     return type(value) in (int, float) and abs(value) <= 1e9 and isfinite(value)
 
 
-def jpeg_dimensions(image):
+def jpeg_dimensions(image, *, limit=MAX_JPEG):
     """Check framing and resolution before accepting a JPEG. No metadata is interpreted."""
-    if not 32 <= len(image) <= MAX_JPEG or not image.startswith(b"\xff\xd8") or not image.endswith(b"\xff\xd9"):
+    if not 32 <= len(image) <= limit or not image.startswith(b"\xff\xd8") or not image.endswith(b"\xff\xd9"):
         raise ValueError
     cursor = 2
     size = None
