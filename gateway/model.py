@@ -249,7 +249,11 @@ def _converter(values, device, power, dc_power, dc_voltage, temperature):
 
 
 def bound_values(tick, bindings):
-    """Simulate only the converters wired to this field gateway."""
+    """Generate a common electrical state but publish only this channel's devices."""
+    if bindings and bindings[0]["deviceId"] in LEGACY_DEVICE_NAMES:
+        owned = {b["deviceId"] for b in bindings}
+        return {p: value for p, value in sampled_values(tick, "normal").items()
+                if p.partition(".")[0] in owned}
     irradiance, _, battery, soc = energy_measurements(tick)
     seconds = tick // 1000
     ambient = 21 + 0.008 * irradiance + .6 * _drift(seconds, 1663, 27)

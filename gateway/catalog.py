@@ -10,6 +10,7 @@ from gateway.model import ADDITIONAL_MEASURES, DEVICE_NAMES, LEGACY_DEVICE_NAMES
 # The first units retain their original identifiers, including in existing databases.
 CONVERTERS = {"pv1": "solar-inverter", "ess1": "battery-storage"}
 PROFILES = {"solar": "pv1", "storage": "ess1"}
+DISTRIBUTION_MODEL = "distribution-meter"
 MAX_FIELD_POINTS = 320
 MAX_FIELD_BYTES = 32 * 1024
 
@@ -80,17 +81,20 @@ def validate_inventory(inv, profile=None):
     if not isinstance(bindings, list) or len(bindings) != len(devices):
         raise ValueError("每个设备实例须指定唯一采集网关和地址")
     assigned, addresses = set(), set()
+    distribution = all(d in LEGACY_DEVICE_NAMES for d in devices)
     for item in bindings:
-        required = {"deviceId", "model", "gatewayId", "address", "name", "ratedKw"}
-        if (not isinstance(item, dict) or set(item) not in (required, required | {"dcKwp"})
-                or not all(_label(item[key]) for key in required - {"ratedKw"})
+        labels = {"deviceId", "model", "gatewayId", "address", "name"}
+        required = labels if distribution else labels | {"ratedKw"}
+        optional = {"ratedKw"} if distribution else {"dcKwp"}
+        if (not isinstance(item, dict) or set(item) not in (required, required | optional)
+                or not all(_label(item[key]) for key in labels)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", item["gatewayId"])
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,48}", item["address"])):
             raise ValueError("无效的设备实例或采集地址")
         device = item["deviceId"]
         address = (item["gatewayId"], item["address"])
         if (device not in devices or device in assigned or address in addresses
-                or item["model"] != CONVERTERS.get(template_id(device))):
+                or item["model"] != (DISTRIBUTION_MODEL if distribution else CONVERTERS.get(template_id(device)))):
             raise ValueError("设备型号不匹配、重复绑定或同一网关地址冲突")
         for key in ("ratedKw", "dcKwp"):
             if key in item and (type(item[key]) not in (int, float) or not 0 < item[key] <= 1e6):
@@ -111,7 +115,7 @@ def field_bindings(rows, gateway_id):
     if any(b["gatewayId"] != gateway_id for b in rows):
         raise ValueError("现场设备绑定与网关编号不一致。")
     if len({b["model"] for b in rows}) != 1:
-        raise ValueError("同一专业站通道不能混用光伏和储能设备。")
+        raise ValueError("同一专业站通道不能混用配电、光伏和储能设备。")
     if len(point_ids(devices)) > MAX_FIELD_POINTS:
         raise ValueError(f"每个现场通道最多 {MAX_FIELD_POINTS} 个测点，请拆分网关。")
     return tuple(dict(b) for b in rows)
@@ -126,6 +130,8 @@ def instance_bindings(inv, gateway_ids):
         bindings = []
         for device in inv["devices"]:
             model = template_id(device)
+            if model not in CONVERTERS:
+                raise ValueError("分通道配电站须显式指定设备绑定")
             item = dict(deviceId=device, model=CONVERTERS[model], gatewayId=gateway_ids[0],
                         name=device_name(device), address=device, ratedKw=350 if model == "pv1" else 80)
             if model == "pv1":

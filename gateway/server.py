@@ -215,7 +215,9 @@ class GatewayServer(health.LocalServer):
         self.validate_request(data, history=True)
         first, start, step, count = (data[k] for k in ("first", "start", "step", "count"))
         points = data["points"]
-        if (self.bindings or self.mode != "simulation" or not isinstance(points, list) or not 1 <= len(points) <= 2
+        # Pre-launch history is supported for the incomer only, on its own channel.
+        if (self.bindings and (points != ["in1.p"] or not any(b["deviceId"] == "in1" for b in self.bindings))
+                or self.mode != "simulation" or not isinstance(points, list) or not 1 <= len(points) <= 2
                 or any(not isinstance(p, str) or p not in DEMO_POINTS for p in points)
                 or len(points) == 2 and set(points) != {"ess1.p", "ess1.soc"}
                 or any(type(n) is not int for n in (first, start, step, count))
