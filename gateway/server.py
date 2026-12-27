@@ -348,11 +348,13 @@ class Handler(health.LocalHandler):
         edge = (self.path == "/internal/edge-link" and self.server.mode == "simulation"
                 and self.server.publisher and self.server.publisher.outbox)
         management = self.path in (CONTROL_PATH, TABLE_PATH) and self.server.local_controls is not None
-        if (edge or management) and "Cookie" in self.headers:
+        watch = (self.path == "/internal/watch-source" and self.server.mode == "simulation"
+                 and self.server.publisher)
+        if (edge or management or watch) and "Cookie" in self.headers:
             return self.reply(403, {"error": "仅限本机采集程序访问。"})
         snapshot = self.path == "/api/snapshot" and not self.server.publisher
         history = self.path == DEMO_HISTORY_PATH and self.server.mode == "simulation"
-        if not (ingest or control or snapshot or history or edge or probe or management):
+        if not (ingest or control or snapshot or history or edge or probe or management or watch):
             return self.reply(404, {"error": "接口不存在。"})
         if ingest:
             auth = self.headers.get_all("Authorization", [])
@@ -386,6 +388,9 @@ class Handler(health.LocalHandler):
             if (len(signed) != 1 or not signed[0].isascii()
                     or not hmac.compare_digest(signed[0], signature(self.server.key, raw))):
                 return self.reply(401, {"error": "网关凭证无效。"})
+            if watch:
+                from gateway.watch_source import inspect_source
+                return self.reply(200, inspect_source(self.server, decode(raw)), request=raw)
             if management:
                 try:
                     result = self.server.manage(self.path, decode(raw))

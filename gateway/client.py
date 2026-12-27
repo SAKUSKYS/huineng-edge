@@ -40,6 +40,8 @@ def signed_post(port, path, key, data, timeout=0.8):
     try:
         with local_response(port, "POST", path, timeout, headers=headers, body=body) as response:
             limit = TABLE_MAX_REPLY if path == TABLE_PATH else MAX_BATCH_BYTES
+            if path == "/internal/watch-source":
+                limit = 96 * 1024
             return verified_reply(response, key, body, limit=limit)
     except (HTTPException, OSError, TypeError, ValueError, OverflowError, RecursionError):
         raise GatewayUnavailable from None
@@ -101,6 +103,23 @@ class GatewayClient:
             blocks.append(zip(times[start:stop], block))
             stop = start
         return [row for block in reversed(blocks) for row in block]
+
+    def watch_source(self, query):
+        """Read only. Real field devices push their own observations separately."""
+        if self.mode != "simulation":
+            raise GatewayUnavailable
+        request = dict(customerId=self.customer_id, gatewayId=self.gateway_id, mode=self.mode,
+                       timestamp=now_ms(), nonce=token_hex(16), action=query)
+        reply = signed_post(self.port, "/internal/watch-source", self.key, request)
+        at = reply.get("sentAt")
+        if (set(reply) != {"customerId", "gatewayId", "view", "sentAt", "payload"}
+                or reply["customerId"] != self.customer_id or reply["gatewayId"] != self.gateway_id
+                or reply["view"] != query["view"]
+                or at is not None and (type(at) is not int or not 0 < at <= now_ms())
+                or reply["payload"] is not None and (not isinstance(reply["payload"], dict)
+                                                      or not at or now_ms() - at >= 8000)):
+            raise GatewayUnavailable
+        return reply
 
     def edge_link(self, action):
         """Simulator WAN control runs on the signed management channel, not the data upload link."""
