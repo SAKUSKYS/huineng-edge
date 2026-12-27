@@ -58,6 +58,14 @@ tr:last-child td{border:none}
 nav h1,.heading,.metric,.hop,article,dl div,dd{min-width:0}
 nav h1{overflow-wrap:anywhere}
 .handover{margin-bottom:12px}
+.inventory{margin-bottom:12px}
+.inventory table{table-layout:fixed}
+.inventory th:first-child{width:35%}
+.inventory td{overflow-wrap:anywhere}
+.inventory small{display:block;color:var(--muted);font-size:12px}
+.inventory time{white-space:nowrap}
+.inventory .rows{max-height:248px;overflow:auto}
+.inventory th{position:sticky;top:0}
 .handover .heading{min-height:54px;height:auto;padding-block:8px;flex-wrap:wrap}
 .hops{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:1px;background:var(--line)}
 .hop{position:relative;background:var(--panel);padding:14px 20px 16px}
@@ -83,6 +91,10 @@ nav h1{overflow-wrap:anywhere}
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   .layout{grid-template-columns:minmax(0,1fr)}
   .updated button{min-height:38px}
+  .inventory time{white-space:normal}
+  .inventory td,.inventory th{padding:7px 5px}
+  .inventory th:first-child{width:30%}
+  .inventory .heading{height:auto;flex-wrap:wrap;gap:4px 12px}
   #identity{display:block;margin:2px 0 0}
   header strong{flex-shrink:0}
 }
@@ -100,6 +112,13 @@ nav h1{overflow-wrap:anywhere}
       <div class="hop"><span>本地缓存</span><b id="disk">—</b><small id="diskNote"></small></div>
       <div class="hop"><span>接收服务</span><b id="target">—</b><small id="protocol"></small></div>
     </div>
+  </section>
+  <section class="inventory" id="inventory" aria-labelledby="inventory-title" hidden>
+    <div class="heading"><h2 id="inventory-title">绑定设备</h2><span id="coverage"></span></div>
+    <div class="rows"><table>
+      <thead><tr><th>设备</th><th>采集状态</th><th>有效 / 点表</th><th>最近采样</th></tr></thead>
+      <tbody id="bound"></tbody>
+    </table></div>
   </section>
   <section class="metrics" aria-label="现场采集指标">
     <div class="metric"><span>待确认帧数</span><strong id="pending">—</strong><small>待传数据 <span id="bytes">—</span></small></div>
@@ -182,6 +201,32 @@ function draw(){
   ctx.stroke()
   if(prev){ctx.fillStyle=ctx.strokeStyle;ctx.beginPath();ctx.arc(prev.x,prev.y,3,0,Math.PI*2);ctx.fill()}
 }
+function renderInventory(field){
+  const devices=field?.devices||[]
+  el('inventory').hidden=!devices.length
+  if(!devices.length)return
+  const valid=devices.filter(row=>row.freshPoints>0).length
+  show('coverage',valid+' / '+devices.length+' 台有数据 · 近 30 秒')
+  const body=el('bound')
+  const rows=devices.map(device=>{
+    const row=document.createElement('tr')
+    const name=row.insertCell()
+    name.textContent=device.name
+    const code=document.createElement('small')
+    code.textContent=device.deviceId
+    name.append(code)
+    const state=row.insertCell()
+    state.textContent=device.freshPoints?'有数据':device.lastIngestAt?'已过期':'待上报'
+    state.dataset.state=device.freshPoints?'ok':'warn'
+    row.insertCell().textContent=device.freshPoints+' / '+device.catalogPoints
+    const time=document.createElement('time')
+    time.textContent=clock(device.lastIngestAt)
+    time.title=date(device.lastIngestAt)
+    row.insertCell().append(time)
+    return row
+  })
+  body.replaceChildren(...rows)
+}
 function render(d){
   const q=d.outbox
   const link=q.paused?'上报已暂停':d.connected?'上报正常':'上报中断'
@@ -199,6 +244,7 @@ function render(d){
   const label=q.retrying?'补传待重试':!q.healthy?'队列异常':d.scenario==='offline'?'设备离线':waiting&&d.connected?'等待设备上报':link
   show('source',ingest?'设备上报网关':'仿真网关')
   el('handover').hidden=!field
+  renderInventory(field)
   if(field) {
     show('input',ingest?(field.freshPoints?num(field.freshPoints)+' 个有效测点':'等待本机采集程序'):'网关仿真 · '+d.intervalMs/1000+' 秒',waiting?'warn':'')
     show('inputNote',ingest?(field.lastReceivedAt?'最近上报 '+date(field.lastReceivedAt):'POST '+field.ingestPath):'最近采集 '+date(d.lastSampleAt))

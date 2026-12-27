@@ -9,6 +9,7 @@ from secrets import token_urlsafe
 import sys
 import webbrowser
 
+from gateway.catalog import field_bindings, queue_route
 from gateway.client import GatewayUnavailable
 from gateway.protocol import decode, key_bytes
 from gateway.server import GatewayServer
@@ -44,14 +45,16 @@ class FieldConfig:
     outbox_path: Path
     secret: str = field(repr=False)
     ingest_token: str | None = field(repr=False)
+    bindings: tuple = field(default=(), repr=False)
 
     def check(self):
-        self.receiver.check(key_bytes(self.secret), self.customer_id, self.gateway_id, self.mode)
+        self.receiver.check(key_bytes(self.secret), self.customer_id, self.gateway_id, self.mode,
+                            binding_digest=queue_route(self.bindings))
 
     def server(self):
         return GatewayServer(self.port, instance_id=self.gateway_id, customer_id=self.customer_id, mode=self.mode,
                              interval_ms=self.interval_ms, receiver=self.receiver, outbox_path=self.outbox_path,
-                             secret=self.secret, ingest_token=self.ingest_token)
+                             secret=self.secret, ingest_token=self.ingest_token, bindings=self.bindings or None)
 
 
 def load_config(path):
@@ -65,7 +68,7 @@ def load_config(path):
     except (ValueError, RecursionError):
         raise ValueError("配置需要 UTF-8 JSON 对象，不能有重复字段，最大 16 KiB。") from None
     required = {"customerId", "gatewayId", "mode", "receiverUrl", "secret"}
-    if not required <= data.keys() or data.keys() - required - {"port", "intervalMs", "caFile", "ingestToken"}:
+    if not required <= data.keys() or data.keys() - required - {"port", "intervalMs", "caFile", "ingestToken", "bindings"}:
         raise ValueError("配置缺少必要字段或含未知字段，请与 --init 生成的配置核对。")
     customer_id = validate_instance_id(data["customerId"])
     gateway_id = validate_instance_id(data["gatewayId"])
@@ -77,6 +80,9 @@ def load_config(path):
         raise ValueError("port 应为 1 到 65535 的本机端口。")
     if type(interval) is not int or not 200 <= interval < 8000:
         raise ValueError("intervalMs 应为 200 到 7999 之间的整数毫秒。")
+    if "bindings" in data and mode != "ingest":
+        raise ValueError("现场设备绑定只适用于设备上报模式。")
+    bindings = field_bindings(data["bindings"], gateway_id) if "bindings" in data else ()
     key_bytes(data["secret"])
     token = data.get("ingestToken")
     if mode == "ingest" or "ingestToken" in data:
@@ -95,7 +101,7 @@ def load_config(path):
     if receiver.host in ("localhost", "127.0.0.1") and receiver.port == port:
         raise ValueError("接收端口不能与现场监听端口相同。")
     queue = path.parent / ".runtime" / (path.name + ".sqlite3")
-    return FieldConfig(customer_id, gateway_id, mode, port, interval, receiver, queue, data["secret"], token)
+    return FieldConfig(customer_id, gateway_id, mode, port, interval, receiver, queue, data["secret"], token, bindings)
 
 
 def main(argv=None):

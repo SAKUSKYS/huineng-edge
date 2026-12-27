@@ -5,10 +5,10 @@ from threading import Event, Lock, Thread
 import time
 
 from gateway.client import GatewayUnavailable, signed_post
-from gateway.catalog import queue_route
+from gateway.catalog import MAX_FIELD_BYTES, point_ids, queue_route
 from gateway.energy import power_balance
 from gateway.outbox import Outbox
-from gateway.protocol import FRESH_MS, SCENARIOS, decode, now_ms
+from gateway.protocol import FRESH_MS, SCENARIOS, decode, encode, now_ms
 from gateway.transport import Receiver
 from service_health import local_response
 
@@ -66,8 +66,13 @@ class Publisher:
         self.nonces = set()
         self.receiver = gateway.receiver
         self.probe = self.receiver or (Receiver(f"http://127.0.0.1:{port}") if outbox_path is not None else None)
+        bindings = getattr(gateway, "bindings", ())
+        field_rows = bindings if gateway.mode == "ingest" else ()
+        self.binding_digest = queue_route(field_rows)
+        self.catalog = {b["deviceId"]: point_ids([b["deviceId"]]) for b in field_rows}
         self.outbox = (Outbox(outbox_path, gateway.instance_id, gateway.customer_id, mode=gateway.mode,
-                              destination=self.receiver.url if self.receiver else queue_route(getattr(gateway, "bindings", None)))
+                              destination=self.receiver.url if self.receiver else queue_route(bindings),
+                              bindings=field_rows)
                        if outbox_path is not None else None)
         if self.outbox:
             gateway.latest.update(self.outbox.restored)
@@ -112,18 +117,32 @@ class Publisher:
         if self.probe:
             field = self.probe.status()
             with self.gateway.lock:
-                times = [t for t, _ in self.gateway.latest.values()]
+                last = {k: t for k, (t, _) in self.gateway.latest.items()}
+                times = last.values()
                 received = self.gateway.last_received
             now = now_ms()
             field.update(lastIngestAt=max(times, default=None), lastReceivedAt=received,
                          freshPoints=sum(0 <= now - t < FRESH_MS for t in times),
                          ingestPath="/api/ingest" if self.gateway.mode == "ingest" else None)
+            if self.catalog:
+                # Only the local status page receives per-device coverage. No
+                # values, equipment addresses or station credentials are exposed.
+                devices = []
+                for b in self.gateway.bindings:
+                    points = self.catalog[b["deviceId"]]
+                    stamps = [last[k] for k in points if k in last]
+                    devices.append(dict(deviceId=b["deviceId"], name=b["name"], catalogPoints=len(points),
+                                        lastIngestAt=max(stamps, default=None),
+                                        freshPoints=sum(0 <= now - t < FRESH_MS for t in stamps)))
+                field["devices"] = devices
+                field["catalogPoints"] = sum(d["catalogPoints"] for d in devices)
             field["lastError"] = field["lastError"] or self.live_error or self.replay_error
             result["field"] = field
         return result
 
     def check(self):
-        self.probe.check(self.gateway.key, self.gateway.customer_id, self.gateway.instance_id, self.gateway.mode)
+        self.probe.check(self.gateway.key, self.gateway.customer_id, self.gateway.instance_id, self.gateway.mode,
+                         binding_digest=self.binding_digest)
 
     def _post(self, path, data):
         if self.receiver:
@@ -330,6 +349,8 @@ class Publisher:
                    {k: pair for k, pair in readings.items() if 0 <= sent_at - pair[0] < FRESH_MS})
         frame = dict(gatewayId=gateway.instance_id, customerId=gateway.customer_id, mode=gateway.mode,
                      scenario=scenario, sentAt=sent_at, samples=samples)
+        if self.binding_digest:
+            frame["bindingDigest"] = self.binding_digest
         if gateway.mode == "simulation" and getattr(gateway, "point_table", None) and gateway.point_table.version:
             frame["pointTableVersion"] = gateway.point_table.version
         if gateway.mode == "simulation" and scenario != "offline" and not getattr(gateway, "bindings", ()):
@@ -341,10 +362,13 @@ class Publisher:
             report = self.receiver and gateway.mode == "ingest"
             if report:
                 status = self._queue_status()
+                field_status = {k: status[k] for k in ("pending", "oldestAt", "latestAt", "bytes",
+                                                         "replayed", "expired", "lastReplayAt", "retries", "healthy")}
+                if self.binding_digest and len(encode(dict(frame, fieldStatus=field_status))) > MAX_FIELD_BYTES:
+                    raise GatewayUnavailable("绑定通道帧超过大小限制，未确认采样。")
             self.outbox.append(frame, readings)
             if report:
-                frame["fieldStatus"] = {k: status[k] for k in ("pending", "oldestAt", "latestAt", "bytes",
-                                                               "replayed", "expired", "lastReplayAt", "retries", "healthy")}
+                frame["fieldStatus"] = field_status
         return frame
 
     def _post_live(self, frame):

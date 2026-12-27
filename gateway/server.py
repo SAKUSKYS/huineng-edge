@@ -33,8 +33,16 @@ class GatewayServer(health.LocalServer):
                  point_table_path=None, bindings=None):
         self.instance_id = health.validate_instance_id(instance_id)
         self.customer_id = health.validate_instance_id(customer_id)
-        self.bindings = tuple(bindings or ())
-        if self.bindings:
+        self.devices = frozenset()
+        if bindings is not None and mode == "ingest":
+            from gateway.catalog import field_bindings
+            if receiver is None or point_table_path is not None:
+                raise ValueError("现场设备绑定需要独立接收端及采集缓存。")
+            self.bindings = field_bindings(bindings, self.instance_id)
+            self.devices = frozenset(b["deviceId"] for b in self.bindings)
+        else:
+            self.bindings = tuple(bindings or ())
+        if self.bindings and mode != "ingest":
             from gateway.catalog import validate_inventory
             validate_inventory(dict(siteId=customer_id, name=customer_id, devices=[b["deviceId"] for b in bindings],
                                     bindings=list(bindings), excludePoints=[]))
@@ -123,7 +131,7 @@ class GatewayServer(health.LocalServer):
             raise ValueError
         values, timestamp = data["values"], data["timestamp"]
         if (not isinstance(values, dict) or not values or type(timestamp) is not int
-                or not all(valid_reading(k, v) for k, v in values.items())):
+                or not all(valid_reading(k, v, devices=self.devices) for k, v in values.items())):
             raise ValueError
         durable = self.publisher and self.publisher.outbox
         # Use the same lock order as timer sampling. Never acknowledge a field
@@ -280,6 +288,8 @@ class GatewayServer(health.LocalServer):
             return health.component("collector", "degraded", "上报链路未确认，现场仍在采集并写入本地缓存")
         if not queue["healthy"]:
             return health.component("collector", "degraded", "实时上报正常，历史补传未确认，仍保留本地缓存")
+        if self.devices and any(not row["freshPoints"] for row in delivery["field"]["devices"]):
+            return health.component("collector", "degraded", "部分绑定设备无有效采样，请核对现场设备和采集链路")
         message = ("设备离线场景，客户平台已确认空帧" if delivery["scenario"] == "offline"
                    else "现场采集正常，客户平台已确认上报")
         return health.component("collector", "healthy", message)

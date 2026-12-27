@@ -10,6 +10,8 @@ from gateway.model import ADDITIONAL_MEASURES, DEVICE_NAMES, LEGACY_DEVICE_NAMES
 # The first units retain their original identifiers, including in existing databases.
 CONVERTERS = {"pv1": "solar-inverter", "ess1": "battery-storage"}
 PROFILES = {"solar": "pv1", "storage": "ess1"}
+MAX_FIELD_POINTS = 320
+MAX_FIELD_BYTES = 32 * 1024
 
 
 def queue_route(bindings):
@@ -97,6 +99,22 @@ def validate_inventory(inv, profile=None):
             raise ValueError("储能设备不适用光伏组件容量")
         assigned.add(device)
         addresses.add(address)
+
+
+def field_bindings(rows, gateway_id):
+    """Validate one field channel without importing other channels' device lists."""
+    if not isinstance(rows, (list, tuple)) or not rows or not all(isinstance(b, dict) for b in rows):
+        raise ValueError("现场设备绑定须为非空列表。")
+    devices = [b.get("deviceId") for b in rows]
+    validate_inventory(dict(siteId=gateway_id, name=gateway_id, devices=devices,
+                            bindings=list(rows), excludePoints=[]))
+    if any(b["gatewayId"] != gateway_id for b in rows):
+        raise ValueError("现场设备绑定与网关编号不一致。")
+    if len({b["model"] for b in rows}) != 1:
+        raise ValueError("同一专业站通道不能混用光伏和储能设备。")
+    if len(point_ids(devices)) > MAX_FIELD_POINTS:
+        raise ValueError(f"每个现场通道最多 {MAX_FIELD_POINTS} 个测点，请拆分网关。")
+    return tuple(dict(b) for b in rows)
 
 
 def instance_bindings(inv, gateway_ids):

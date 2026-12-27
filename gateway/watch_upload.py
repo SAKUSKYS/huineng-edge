@@ -48,6 +48,17 @@ class WatchSender:
             raise ValueError("采集时间已过期。")
         data = dict(gatewayId=config.gateway_id, customerId=config.customer_id, mode="ingest",
                     kind=kind, sentAt=timestamp, capturedAt=captured_at, payload=payload)
+        if bindings := getattr(config, "bindings", None):
+            from gateway.catalog import queue_route
+            data["bindingDigest"] = queue_route(bindings)
+            prefix = config.gateway_id + "."
+            if kind == "fire":
+                data["payload"] = [dict(row, id=prefix+row["id"],
+                                        camera=prefix+row["camera"] if row["camera"] else "") for row in payload]
+                validate_sensors(data["payload"])
+            else:
+                data["payload"] = dict(payload, id=prefix+payload["id"])
+                validate_camera(data["payload"])
         if len(encode(data)) > MAX_MESSAGE:
             raise ValueError("单帧超过上限。")
         reply = config.receiver.post(WATCH_PUSH, self.key, data)

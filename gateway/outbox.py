@@ -6,8 +6,9 @@ import sqlite3
 from threading import Lock
 import zlib
 
+from gateway.catalog import MAX_FIELD_BYTES, field_bindings, queue_route
 from gateway.client import GatewayUnavailable
-from gateway.protocol import decode, encode, now_ms, valid_reading
+from gateway.protocol import FRESH_MS, decode, encode, now_ms, valid_reading
 
 
 RETENTION_MS = 7 * 24 * 60 * 60 * 1000
@@ -16,10 +17,21 @@ MAX_BYTES = 256 * 1024
 
 
 class Outbox:
-    def __init__(self, path, gateway_id, customer_id, *, mode="simulation", destination=None):
+    def __init__(self, path, gateway_id, customer_id, *, mode="simulation", destination=None, bindings=()):
         self.lock = Lock()
         self.error = None
         self.identity = dict(gatewayId=gateway_id, customerId=customer_id, mode=mode)
+        self.devices = frozenset()
+        self.binding_digest = None
+        if bindings:
+            if mode != "ingest" or not destination:
+                raise ValueError("绑定通道需要独立的现场接收地址。")
+            rows = field_bindings(bindings, gateway_id)
+            self.devices = frozenset(b["deviceId"] for b in rows)
+            self.binding_digest = queue_route(rows)
+            # '#' cannot occur in a validated receiver origin. Older collectors
+            # also see a mismatch rather than accepting a scoped queue as global.
+            destination = destination + "#" + self.binding_digest
         self.restored = {}
         self.db = None
         try:
@@ -70,10 +82,7 @@ class Outbox:
                     db.execute("UPDATE edge_route SET destination=? WHERE id=1", (destination,))
                 elif route[2] is not None:
                     self.restored = decode(route[2])
-                    for point, pair in self.restored.items():
-                        if (not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
-                                or not 0 < pair[0] <= owner[2] or not valid_reading(point, pair[1])):
-                            raise ValueError
+                    self._check_readings(self.restored, owner[2])
                 self.last_sample = owner[2]
                 self.paused = bool(owner[3])
                 self.review = None
@@ -94,7 +103,28 @@ class Outbox:
                 self.stats = self._stats(db)
         except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError, AttributeError):
             self.close()
-            raise ValueError("无法打开网关采集缓存。请检查存储位置、实例归属、模式和接收地址。") from None
+            raise ValueError("无法打开网关采集缓存。请检查存储位置、实例归属、采集绑定、模式和接收地址。") from None
+
+    def _check_readings(self, readings, at, *, live=False):
+        if not isinstance(readings, dict) or type(at) is not int or at <= 0:
+            raise ValueError
+        for point, pair in readings.items():
+            if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or type(pair[0]) is not int
+                    or not 0 < pair[0] <= at or live and at - pair[0] >= FRESH_MS
+                    or not valid_reading(point, pair[1], devices=self.devices)):
+                raise ValueError
+
+    def _check_frame(self, frame, at):
+        if type(frame.get("sentAt")) is not int or frame["sentAt"] != at or any(
+                frame.get(k) != v for k, v in self.identity.items()):
+            raise ValueError
+        if self.binding_digest:
+            if (set(frame) != {*self.identity, "sentAt", "samples", "scenario", "bindingDigest"}
+                    or frame["bindingDigest"] != self.binding_digest or frame["scenario"] is not None):
+                raise ValueError
+            self._check_readings(frame["samples"], at, live=True)
+        elif "bindingDigest" in frame:
+            raise ValueError
 
     def close(self):
         with self.lock:
@@ -154,8 +184,15 @@ class Outbox:
 
     def append(self, frame, readings=None):
         at = frame["sentAt"]
-        body = zlib.compress(encode(frame), level=1)
+        raw = encode(frame)
+        body = zlib.compress(raw, level=1)
         with self._transaction(sampling=True) as db:
+            if self.binding_digest:
+                if len(raw) > MAX_FIELD_BYTES:
+                    raise ValueError
+                self._check_frame(frame, at)
+                if readings is not None:
+                    self._check_readings(readings, at)
             self._expire(db, at)
             # Never replace an unconfirmed reading on timestamp collision.
             db.execute("INSERT INTO edge_frames VALUES (?, ?)", (at, body))
@@ -180,8 +217,7 @@ class Outbox:
                         raise ValueError
                     break
                 frame = decode(raw)
-                if frame.get("sentAt") != at or any(frame.get(k) != v for k, v in self.identity.items()):
-                    raise ValueError
+                self._check_frame(frame, at)
                 frames.append(frame)
         return envelope
 

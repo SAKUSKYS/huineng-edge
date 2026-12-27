@@ -122,11 +122,13 @@ class Receiver:
             finally:
                 timer.cancel()
 
-    def check(self, key, customer_id, gateway_id, mode):
+    def check(self, key, customer_id, gateway_id, mode, *, binding_digest=None):
         with self.probe_lock:
             started = time.monotonic()
             data = dict(customerId=customer_id, gatewayId=gateway_id, mode=mode,
                         sentAt=now_ms(), nonce=token_hex(16))
+            if binding_digest is not None:
+                data["bindingDigest"] = binding_digest
             error = None
             try:
                 reply = self.post(PROBE, key, data)
