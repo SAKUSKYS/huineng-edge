@@ -66,6 +66,16 @@ nav h1{overflow-wrap:anywhere}
 .inventory time{white-space:nowrap}
 .inventory .rows{max-height:248px;overflow:auto}
 .inventory th{position:sticky;top:0}
+.printing{margin:12px 0 0;overflow-wrap:anywhere}
+.printing .heading{height:auto;min-height:48px;flex-wrap:wrap;gap:4px 12px}
+.printing .heading b{font-size:13px;font-weight:500}
+.print-summary,.print-note{padding:10px 18px;font-size:13px}
+.print-summary{display:flex;flex-wrap:wrap;gap:4px 20px}
+.print-note{color:var(--muted);border-top:1px solid var(--line)}
+.printing th:first-child{width:25%}
+.printing th:nth-child(2){width:35%}
+.printing td[colspan]{text-align:center;color:var(--muted)}
+#printError:empty{display:none}
 .handover .heading{min-height:54px;height:auto;padding-block:8px;flex-wrap:wrap}
 .hops{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:1px;background:var(--line)}
 .hop{position:relative;background:var(--panel);padding:14px 20px 16px}
@@ -95,6 +105,11 @@ nav h1{overflow-wrap:anywhere}
   .inventory td,.inventory th{padding:7px 5px}
   .inventory th:first-child{width:30%}
   .inventory .heading{height:auto;flex-wrap:wrap;gap:4px 12px}
+  .print-summary,.print-note{padding:8px 12px;font-size:12px}
+  .print-summary{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px}
+  #printerName,#printError{grid-column:1/-1}
+  .printing th:first-child{width:28%}
+  .printing th:nth-child(2){width:30%}
   #identity{display:block;margin:2px 0 0}
   header strong{flex-shrink:0}
 }
@@ -128,6 +143,18 @@ nav h1{overflow-wrap:anywhere}
   </section>
   <section id="review" class="review" aria-label="补传读数核对" hidden>
     <b>补传读数核对</b><span id="reviewTotals"></span><span id="reviewGap"></span><span id="reviewUnknown"></span>
+  </section>
+  <section class="inventory printing" id="printing" aria-labelledby="printing-title" hidden>
+    <div class="heading"><h2 id="printing-title">远程操作日志打印</h2><b id="printSync" role="status"></b></div>
+    <div class="print-summary">
+      <span id="printerName"></span><span id="printPending"></span><span id="printReview"></span>
+      <span id="printSyncAt"></span><span id="printSubmittedAt"></span><span id="printError"></span>
+    </div>
+    <table aria-label="最近五条打印记录">
+      <thead><tr><th>操作时间</th><th>设备与目标</th><th>操作结果</th><th>打印状态</th></tr></thead>
+      <tbody id="printJobs"></tbody>
+    </table>
+    <div class="print-note">已提交仅表示系统已接收打印任务，出纸情况请现场核对。</div>
   </section>
   <div class="layout">
     <article>
@@ -227,6 +254,44 @@ function renderInventory(field){
   })
   body.replaceChildren(...rows)
 }
+const printStates={pending:'待打印',submitting:'提交中',submitted:'已提交',review:'待核对',skipped:'已跳过'}
+function renderPrinting(p){
+  el('printing').hidden=!p
+  if(!p)return
+  show('printSync',p.connected?'日志同步正常':p.lastSyncAt||p.error?'日志同步中断':'等待同步',p.connected?'ok':'warn')
+  show('printerName','打印机 '+p.printer)
+  show('printPending','待打印 '+num(p.pending),p.pending?'warn':'')
+  show('printReview','待核对 '+num(p.review),p.review?'warn':'')
+  show('printSyncAt','最近同步 '+date(p.lastSyncAt))
+  show('printSubmittedAt','最近提交 '+date(p.lastSubmittedAt))
+  show('printError',p.error||'','bad')
+  const body=el('printJobs')
+  body.replaceChildren()
+  const recent=Array.isArray(p.recent)?p.recent.slice(0,5):[]
+  for(const job of recent){
+    const row=body.insertRow()
+    const cell=(text,detail)=>{
+      const td=row.insertCell()
+      td.textContent=text
+      if(detail){
+        const small=document.createElement('small')
+        small.textContent=detail
+        td.append(small)
+      }
+      return td
+    }
+    cell(job.time,'序号 '+job.seq)
+    cell(job.device,job.target)
+    cell(job.status)
+    const state=cell(printStates[job.state]||'未知',job.attempts?'尝试 '+num(job.attempts)+' 次':'')
+    state.dataset.state=job.state==='submitted'?'ok':job.state==='review'||job.state==='pending'?'warn':''
+  }
+  if(!body.rows.length){
+    const empty=body.insertRow().insertCell()
+    empty.colSpan=4
+    empty.textContent='暂无打印记录'
+  }
+}
 function render(d){
   const q=d.outbox
   const link=q.paused?'上报已暂停':d.connected?'上报正常':'上报中断'
@@ -245,6 +310,7 @@ function render(d){
   show('source',ingest?'设备上报网关':'仿真网关')
   el('handover').hidden=!field
   renderInventory(field)
+  renderPrinting(d.printing)
   if(field) {
     show('input',ingest?(field.freshPoints?num(field.freshPoints)+' 个有效测点':'等待本机采集程序'):'网关仿真 · '+d.intervalMs/1000+' 秒',waiting?'warn':'')
     show('inputNote',ingest?(field.lastReceivedAt?'最近上报 '+date(field.lastReceivedAt):'POST '+field.ingestPath):'最近采集 '+date(d.lastSampleAt))
@@ -281,6 +347,7 @@ async function refresh(){
     render(await response.json())
   }catch{
     show('state','现场端未响应','bad');show('message','数据未更新，当前显示上次观测值。')
+    if(!el('printing').hidden)show('printSync','数据未更新','bad')
     record('现场端未响应','bad');draw()
   }finally{
     el('refresh').disabled=false;busy=false

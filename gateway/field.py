@@ -1,17 +1,19 @@
 """Run the standalone field gateway with python -m gateway.field."""
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
 from secrets import token_urlsafe
+import sqlite3
 import sys
 import webbrowser
 
 from gateway.catalog import field_bindings, queue_route
 from gateway.client import GatewayUnavailable
 from gateway.protocol import decode, key_bytes
+from gateway.operation_log import OperationLog, PrintConfig, load_print_config
 from gateway.server import GatewayServer
 from gateway.transport import Receiver
 from service_health import validate_instance_id
@@ -46,15 +48,22 @@ class FieldConfig:
     secret: str = field(repr=False)
     ingest_token: str | None = field(repr=False)
     bindings: tuple = field(default=(), repr=False)
+    printing: PrintConfig | None = field(default=None, repr=False)
 
     def check(self):
         self.receiver.check(key_bytes(self.secret), self.customer_id, self.gateway_id, self.mode,
                             binding_digest=queue_route(self.bindings))
 
     def server(self):
-        return GatewayServer(self.port, instance_id=self.gateway_id, customer_id=self.customer_id, mode=self.mode,
-                             interval_ms=self.interval_ms, receiver=self.receiver, outbox_path=self.outbox_path,
-                             secret=self.secret, ingest_token=self.ingest_token, bindings=self.bindings or None)
+        server = GatewayServer(self.port, instance_id=self.gateway_id, customer_id=self.customer_id, mode=self.mode,
+                               interval_ms=self.interval_ms, receiver=self.receiver, outbox_path=self.outbox_path,
+                               secret=self.secret, ingest_token=self.ingest_token, bindings=self.bindings or None)
+        if self.printing:
+            try:
+                server.operation_log = OperationLog(self.printing)
+            except (ValueError, OSError, sqlite3.Error):
+                server.print_error = "打印队列无法打开，请检查目录和站点配置。"
+        return server
 
 
 def load_config(path):
@@ -68,7 +77,8 @@ def load_config(path):
     except (ValueError, RecursionError):
         raise ValueError("配置需要 UTF-8 JSON 对象，不能有重复字段，最大 16 KiB。") from None
     required = {"customerId", "gatewayId", "mode", "receiverUrl", "secret"}
-    if not required <= data.keys() or data.keys() - required - {"port", "intervalMs", "caFile", "ingestToken", "bindings"}:
+    if not required <= data.keys() or data.keys() - required - {
+            "port", "intervalMs", "caFile", "ingestToken", "bindings", "operationPrinting"}:
         raise ValueError("配置缺少必要字段或含未知字段，请与 --init 生成的配置核对。")
     customer_id = validate_instance_id(data["customerId"])
     gateway_id = validate_instance_id(data["gatewayId"])
@@ -101,7 +111,13 @@ def load_config(path):
     if receiver.host in ("localhost", "127.0.0.1") and receiver.port == port:
         raise ValueError("接收端口不能与现场监听端口相同。")
     queue = path.parent / ".runtime" / (path.name + ".sqlite3")
-    return FieldConfig(customer_id, gateway_id, mode, port, interval, receiver, queue, data["secret"], token, bindings)
+    config = FieldConfig(customer_id, gateway_id, mode, port, interval, receiver, queue, data["secret"], token, bindings)
+    if "operationPrinting" in data:
+        name = data["operationPrinting"]
+        if not isinstance(name, str) or not name.strip() or "\0" in name:
+            raise ValueError("operationPrinting 应为本地打印配置文件路径。")
+        config = replace(config, printing=load_print_config(path.parent / name, owner=config))
+    return config
 
 
 def main(argv=None):

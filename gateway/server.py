@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 from functools import lru_cache
 import hmac
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -76,6 +77,8 @@ class GatewayServer(health.LocalServer):
         self.latest = {}
         self.last_received = None
         self.publisher = None
+        self.operation_log = None
+        self.print_error = None
         self.edge_lock = Lock()
         self.edge_nonces = {}
         self.management_nonces = {}
@@ -88,12 +91,28 @@ class GatewayServer(health.LocalServer):
                     self.local_controls = LocalControls(point_table_path, self.instance_id, self.customer_id)
                     self.point_table = PointTable(point_table_path, self.instance_id, self.customer_id)
                 self.publisher = Publisher(self, customer_port, interval_ms, outbox_path)
+                print_path = os.environ.get("HUINENG_OPERATION_PRINT_CONFIG")
+                scope = os.environ.get("HUINENG_OPERATION_PRINT_SCOPE")
+                if self.local_controls and print_path and scope == f"{self.customer_id}/{self.instance_id}":
+                    # The local stack may host several independent projects in a single process.
+                    from gateway.operation_log import OperationLog, load_print_config
+                    try:
+                        config = load_print_config(print_path)
+                        if (config.customer != self.customer_id or config.gateway != self.instance_id
+                                or config.receiver.url != f"http://127.0.0.1:{customer_port}"
+                                or config.key == self.key):
+                            raise ValueError
+                        self.operation_log = OperationLog(config)
+                    except (ValueError, OSError, sqlite3.Error):
+                        self.print_error = "打印配置不匹配或队列无法打开。"
             except Exception:
                 self.server_close()
                 raise
 
     def server_close(self):
         super().server_close()
+        if self.operation_log:
+            self.operation_log.close()
         if self.publisher and self.publisher.outbox:
             self.publisher.outbox.close()
 
@@ -101,10 +120,17 @@ class GatewayServer(health.LocalServer):
         if self.publisher:
             self.publisher.worker.start()
         try:
+            if self.operation_log:
+                try:
+                    self.operation_log.start()
+                except (ValueError, OSError, sqlite3.Error, RuntimeError):
+                    self.print_error = "打印队列启动失败，请检查磁盘或重复进程。"
             super().serve_forever(poll_interval)
         finally:
             if self.publisher:
                 self.publisher.stop()
+            if self.operation_log:
+                self.operation_log.close()
 
     def shutdown(self):
         super().shutdown()
@@ -327,6 +353,15 @@ class Handler(health.LocalHandler):
                 status["devices"] = [b["deviceId"] for b in self.server.bindings]
             if self.server.local_controls:
                 status["simulatorTools"] = True
+            error = self.server.print_error
+            if self.server.operation_log and not error:
+                try:
+                    status["printing"] = self.server.operation_log.status()
+                except (sqlite3.Error, ValueError, OSError):
+                    error = "打印队列暂不可用。"
+            if error:
+                status["printing"] = dict(printer="现场打印机", connected=False, lastSyncAt=None,
+                                          lastSubmittedAt=None, pending=None, review=None, recent=[], error=error)
             return self.reply(200, status)
         if self.path == "/" and self.server.publisher and self.server.publisher.outbox:
             try:
